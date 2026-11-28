@@ -1,6 +1,6 @@
 'use client'
 
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import Link from 'next/link'
 
 import { Button } from '@/components/ui/button'
@@ -29,6 +29,18 @@ export function CartCheckoutForm({
 }: CartCheckoutFormProps) {
   const [agreedToTerms, setAgreedToTerms] = useState(false)
   const [isSubmitting, setIsSubmitting] = useState(false)
+
+  useEffect(() => {
+    // When the shopper comes back from checkout with the browser Back button,
+    // the browser can show this page exactly as it was left, still loading.
+    function handlePageShow(event: PageTransitionEvent) {
+      if (event.persisted) setIsSubmitting(false)
+    }
+
+    window.addEventListener('pageshow', handlePageShow)
+
+    return () => window.removeEventListener('pageshow', handlePageShow)
+  }, [])
   const isBlocked = accountContextState === 'sync-failed-blocked'
   const currentAccountContextState = isSubmitting
     ? 'sync-pending'
@@ -80,9 +92,14 @@ export function CartCheckoutForm({
       />
 
       <label className="flex cursor-pointer items-start gap-2.5">
+        {/*
+          autoComplete off: stops the browser re-ticking the box on its own
+          after Back, which left the box ticked but Check Out disabled.
+        */}
         <Checkbox
           name="terms"
           value="accepted"
+          autoComplete="off"
           checked={agreedToTerms}
           onChange={(e) => setAgreedToTerms(e.target.checked)}
           className="mt-0.5"
