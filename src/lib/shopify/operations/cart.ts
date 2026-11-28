@@ -8,7 +8,9 @@ import {
   CartLinesAddDocument,
   CartLinesRemoveDocument,
   CartLinesUpdateDocument,
+  DiscountApplicationTargetType,
   type CartBuyerIdentityInput,
+  type CartDiscountAllocationKind,
   GetCartDocument,
   type Cart,
   type GetCartQuery,
@@ -29,8 +31,11 @@ type ShopifyCartLine = Cart['lines'][number]
 type ShopifyQuantityPriceBreak =
   ShopifyProductVariant['quantityPriceBreaks']['nodes'][number]
 
+type ShopifyCartDiscountAllocation = ShopifyCart['discountAllocations'][number]
+
 type ShopifyCartLineDiscountAllocation =
-  ShopifyCartLineNode['discountAllocations'][number]
+  | ShopifyCartLineNode['discountAllocations'][number]
+  | ShopifyCartDiscountAllocation
 
 type ShopifyUserError = {
   field?: string[] | null
@@ -128,12 +133,40 @@ function getDiscountAllocationTitle(
   return null
 }
 
+function getDiscountAllocationKind(
+  discountAllocation: ShopifyCartLineDiscountAllocation,
+): CartDiscountAllocationKind {
+  switch (discountAllocation.__typename) {
+    case 'CartAutomaticDiscountAllocation':
+      return 'automatic'
+    case 'CartCodeDiscountAllocation':
+      return 'code'
+    case 'CartCustomDiscountAllocation':
+      return 'custom'
+    default:
+      return 'unknown'
+  }
+}
+
 function reshapeDiscountAllocation(
   discountAllocation: ShopifyCartLineDiscountAllocation,
 ): ShopifyCartLine['discountAllocations'][number] {
   return {
+    kind: getDiscountAllocationKind(discountAllocation),
     title: getDiscountAllocationTitle(discountAllocation),
     discountedAmount: reshapeMoney(discountAllocation.discountedAmount),
+  }
+}
+
+function reshapeCartDiscountAllocation(
+  discountAllocation: ShopifyCartDiscountAllocation,
+): Cart['discountAllocations'][number] {
+  return {
+    ...reshapeDiscountAllocation(discountAllocation),
+    targetType:
+      discountAllocation.targetType === DiscountApplicationTargetType.LineItem
+        ? 'line-item'
+        : 'shipping-line',
   }
 }
 
@@ -177,6 +210,9 @@ function reshapeCart(cart: ShopifyCart): Cart {
       totalAmount: reshapeMoney(cart.cost.totalAmount),
       subtotalAmount: reshapeMoney(cart.cost.subtotalAmount),
     },
+    discountAllocations: cart.discountAllocations.map(
+      reshapeCartDiscountAllocation,
+    ),
     lines: cart.lines.edges.map((e) => ({
       id: e.node.id,
       quantity: e.node.quantity,

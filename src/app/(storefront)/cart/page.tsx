@@ -13,7 +13,7 @@ import {
   getProduct,
   PRODUCT_DETAIL_CACHE_VERSION,
 } from '@/lib/shopify/operations/product'
-import { getHulkVolumeDiscountTiers } from '@/lib/shopify/operations/hulk-volume-discounts'
+import { loadHulkVolumeDiscountTiers } from '@/lib/shopify/operations/hulk-volume-discounts'
 import type { Cart, VolumeDiscountTier } from '@/lib/shopify/types'
 
 import { CartLoadingSkeleton } from './_components/loading-skeleton'
@@ -30,9 +30,13 @@ type CartPageProps = {
   }>
 }
 
+/**
+ * Hulk tiers for each product in the cart. `null` means the tiers could not
+ * be loaded, so the cart cannot tell which discount is the bulk discount.
+ */
 async function getCartVolumeDiscountTiers(
   cart: Cart | null,
-): Promise<Record<string, readonly VolumeDiscountTier[]>> {
+): Promise<Record<string, readonly VolumeDiscountTier[] | null>> {
   if (!cart) return {}
 
   const handles = [
@@ -42,20 +46,22 @@ async function getCartVolumeDiscountTiers(
     handles.map((handle) => getProduct(handle, PRODUCT_DETAIL_CACHE_VERSION)),
   )
   const tiers = await Promise.all(
-    products.map((product) =>
-      product
-        ? getHulkVolumeDiscountTiers({
-            productId: product.id,
-            variantIds: product.variants.map((variant) => variant.id),
-            collectionIds: product.collectionIds ?? [],
-            tags: product.tags,
-          })
-        : [],
-    ),
+    products.map(async (product) => {
+      if (!product) return null
+
+      const result = await loadHulkVolumeDiscountTiers({
+        productId: product.id,
+        variantIds: product.variants.map((variant) => variant.id),
+        collectionIds: product.collectionIds ?? [],
+        tags: product.tags,
+      })
+
+      return result.status === 'loaded' ? result.tiers : null
+    }),
   )
 
   return Object.fromEntries(
-    handles.map((handle, index) => [handle, tiers[index] ?? []]),
+    handles.map((handle, index) => [handle, tiers[index] ?? null]),
   )
 }
 

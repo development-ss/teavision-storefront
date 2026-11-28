@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, test, vi } from 'vitest'
 import { shopifyFetch } from '@/lib/shopify/client'
 import {
   makeCart,
+  makeCartDiscountAllocation,
   makeCartLine,
   makeDiscountAllocation,
   makeShopifyCartPayload,
@@ -63,9 +64,9 @@ describe('Shopify cart operations', () => {
         {
           quantity: 2,
           discountAllocations: [
-            { title: 'Bulk discount' },
-            { title: 'WELCOME10' },
-            { title: null },
+            { kind: 'automatic', title: 'Bulk discount' },
+            { kind: 'code', title: 'WELCOME10' },
+            { kind: 'unknown', title: null },
           ],
         },
       ],
@@ -77,6 +78,53 @@ describe('Shopify cart operations', () => {
         variables: { cartId: cart.id },
       }),
     )
+  })
+
+  test('getCart maps order-level discounts on the cart', async () => {
+    const cart = makeCart({
+      discountAllocations: [
+        makeCartDiscountAllocation({
+          title: 'Black Friday 10%',
+          discountedAmount: makeMoney('113.37'),
+        }),
+        makeCartDiscountAllocation({
+          kind: 'code',
+          title: 'WELCOME10',
+          discountedAmount: makeMoney('5.00'),
+        }),
+        makeCartDiscountAllocation({
+          title: 'Free shipping',
+          targetType: 'shipping-line',
+          discountedAmount: makeMoney('15.00'),
+        }),
+      ],
+    })
+    shopifyFetchMock.mockResolvedValueOnce({
+      cart: makeShopifyCartPayload(cart),
+    })
+
+    await expect(getCart(cart.id)).resolves.toMatchObject({
+      discountAllocations: [
+        {
+          kind: 'automatic',
+          title: 'Black Friday 10%',
+          targetType: 'line-item',
+          discountedAmount: makeMoney('113.37'),
+        },
+        {
+          kind: 'code',
+          title: 'WELCOME10',
+          targetType: 'line-item',
+          discountedAmount: makeMoney('5.00'),
+        },
+        {
+          kind: 'automatic',
+          title: 'Free shipping',
+          targetType: 'shipping-line',
+          discountedAmount: makeMoney('15.00'),
+        },
+      ],
+    })
   })
 
   test('getCart returns null when Shopify returns a missing cart', async () => {

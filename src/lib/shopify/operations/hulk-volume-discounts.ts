@@ -90,9 +90,18 @@ export function parseHulkVolumeDiscountTiers(
     : parseOfferLevels(offer.fix_quantity_level)
 }
 
-export async function getHulkVolumeDiscountTiers(
+/**
+ * `loaded` means Hulk answered: `tiers` is empty when the product has no
+ * volume offer. `unavailable` means Hulk could not be asked or did not
+ * answer, so the product may still have an offer.
+ */
+export type HulkVolumeDiscountTiersResult =
+  | { status: 'loaded'; tiers: VolumeDiscountTier[] }
+  | { status: 'unavailable' }
+
+export async function loadHulkVolumeDiscountTiers(
   product: HulkVolumeDiscountProductContext,
-): Promise<VolumeDiscountTier[]> {
+): Promise<HulkVolumeDiscountTiersResult> {
   'use cache'
 
   const storeDomain = getShopifyStoreDomain()
@@ -101,7 +110,10 @@ export async function getHulkVolumeDiscountTiers(
     .map(getNumericShopifyId)
     .filter((id): id is string => id !== null)
 
-  if (!storeDomain || !productId || variantIds.length === 0) return []
+  if (!storeDomain) return { status: 'unavailable' }
+  if (!productId || variantIds.length === 0) {
+    return { status: 'loaded', tiers: [] }
+  }
 
   cacheTag('volume-discounts', `volume-discounts-${productId}`)
   cacheLife({ stale: 30, revalidate: 60, expire: 600 })
@@ -133,16 +145,24 @@ export async function getHulkVolumeDiscountTiers(
         operation: 'get_offer_table',
         status: response.status,
       })
-      return []
+      return { status: 'unavailable' }
     }
 
     const data: unknown = await response.json()
-    return parseHulkVolumeDiscountTiers(data)
+    return { status: 'loaded', tiers: parseHulkVolumeDiscountTiers(data) }
   } catch (error) {
     logEvent('warn', 'hulkapps_failed', {
       operation: 'get_offer_table',
       error,
     })
-    return []
+    return { status: 'unavailable' }
   }
+}
+
+/** The product's Hulk tiers, or none when Hulk is unavailable. */
+export async function getHulkVolumeDiscountTiers(
+  product: HulkVolumeDiscountProductContext,
+): Promise<VolumeDiscountTier[]> {
+  const result = await loadHulkVolumeDiscountTiers(product)
+  return result.status === 'loaded' ? result.tiers : []
 }

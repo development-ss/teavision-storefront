@@ -182,9 +182,26 @@ export type CartLine = {
   }
 }
 
+/** How the discount reached the cart, from the Shopify allocation type. */
+export type CartDiscountAllocationKind =
+  | 'automatic'
+  | 'code'
+  | 'custom'
+  | 'unknown'
+
 export type CartLineDiscountAllocation = {
+  kind: CartDiscountAllocationKind
   title: string | null
   discountedAmount: Money
+}
+
+/**
+ * A discount Shopify applies to the whole cart instead of one line.
+ * `line-item` discounts come off the products; `shipping-line` discounts
+ * come off delivery and never change product prices.
+ */
+export type CartDiscountAllocation = CartLineDiscountAllocation & {
+  targetType: 'line-item' | 'shipping-line'
 }
 
 export type Cart = {
@@ -198,6 +215,7 @@ export type Cart = {
     totalAmount: Money
     subtotalAmount: Money
   }
+  discountAllocations: CartDiscountAllocation[]
   lines: CartLine[]
 }
 
@@ -207,6 +225,7 @@ export {
   CartLinesAddDocument,
   CartLinesRemoveDocument,
   CartLinesUpdateDocument,
+  DiscountApplicationTargetType,
   FilterType,
   GetArticleDocument,
   GetBlogDocument,

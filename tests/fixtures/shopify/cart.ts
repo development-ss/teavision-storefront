@@ -1,8 +1,10 @@
-import type {
-  Cart,
-  CartLine,
-  CartLineDiscountAllocation,
-  Money,
+import {
+  DiscountApplicationTargetType,
+  type Cart,
+  type CartDiscountAllocation,
+  type CartLine,
+  type CartLineDiscountAllocation,
+  type Money,
 } from '@/lib/shopify/types'
 
 import { makeMoney } from './money'
@@ -28,6 +30,10 @@ type ShopifyDiscountAllocation =
       discountedAmount: Money
     }
 
+type ShopifyCartDiscountAllocation = ShopifyDiscountAllocation & {
+  targetType: DiscountApplicationTargetType
+}
+
 export type ShopifyCartPayload = {
   id: string
   checkoutUrl: string
@@ -42,6 +48,7 @@ export type ShopifyCartPayload = {
     totalAmount: Money
     subtotalAmount: Money
   }
+  discountAllocations: ShopifyCartDiscountAllocation[]
   lines: {
     edges: Array<{
       node: {
@@ -74,8 +81,20 @@ export function makeDiscountAllocation(
   overrides: Partial<CartLineDiscountAllocation> = {},
 ): CartLineDiscountAllocation {
   return {
+    kind: 'automatic',
     title: 'Bulk discount',
     discountedAmount: makeMoney('2.00'),
+    ...overrides,
+  }
+}
+
+/** An order-level (whole cart) discount, as on `cart.discountAllocations`. */
+export function makeCartDiscountAllocation(
+  overrides: Partial<CartDiscountAllocation> = {},
+): CartDiscountAllocation {
+  return {
+    ...makeDiscountAllocation({ title: 'Order discount' }),
+    targetType: 'line-item',
     ...overrides,
   }
 }
@@ -135,6 +154,7 @@ export function makeCart(overrides: Partial<Cart> = {}): Cart {
       totalAmount: makeMoney('24.00'),
       subtotalAmount: makeMoney('24.00'),
     },
+    discountAllocations: [],
     lines,
     ...overrides,
   }
@@ -143,17 +163,25 @@ export function makeCart(overrides: Partial<Cart> = {}): Cart {
 function makeShopifyDiscountAllocation(
   discount: CartLineDiscountAllocation,
 ): ShopifyDiscountAllocation {
-  if (discount.title === null) {
+  if (discount.kind === 'unknown' || discount.title === null) {
     return {
       __typename: 'UnknownDiscountAllocation',
       discountedAmount: discount.discountedAmount,
     }
   }
 
-  if (discount.title.startsWith('CODE:')) {
+  if (discount.kind === 'code' || discount.title.startsWith('CODE:')) {
     return {
       __typename: 'CartCodeDiscountAllocation',
       code: discount.title.replace('CODE:', ''),
+      discountedAmount: discount.discountedAmount,
+    }
+  }
+
+  if (discount.kind === 'custom') {
+    return {
+      __typename: 'CartCustomDiscountAllocation',
+      title: discount.title,
       discountedAmount: discount.discountedAmount,
     }
   }
@@ -162,6 +190,18 @@ function makeShopifyDiscountAllocation(
     __typename: 'CartAutomaticDiscountAllocation',
     title: discount.title,
     discountedAmount: discount.discountedAmount,
+  }
+}
+
+function makeShopifyCartDiscountAllocation(
+  discount: CartDiscountAllocation,
+): ShopifyCartDiscountAllocation {
+  return {
+    ...makeShopifyDiscountAllocation(discount),
+    targetType:
+      discount.targetType === 'line-item'
+        ? DiscountApplicationTargetType.LineItem
+        : DiscountApplicationTargetType.ShippingLine,
   }
 }
 
@@ -180,6 +220,9 @@ export function makeShopifyCartPayload(
     totalQuantity: cart.totalQuantity,
     buyerIdentity,
     cost: cart.cost,
+    discountAllocations: cart.discountAllocations.map(
+      makeShopifyCartDiscountAllocation,
+    ),
     lines: {
       edges: cart.lines.map((line) => ({
         node: {

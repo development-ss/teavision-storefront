@@ -6,6 +6,7 @@ import { describe, expect, it, vi } from 'vitest'
 
 import {
   makeCart,
+  makeCartDiscountAllocation,
   makeCartLine,
   makeDiscountAllocation,
 } from '@/tests/fixtures/shopify/cart'
@@ -63,6 +64,9 @@ describe('CartView', () => {
             }),
           ],
         })}
+        volumeDiscountTiersByHandle={{
+          'test-standard-tea': [{ minimumQuantity: 40, discountPercent: 15 }],
+        }}
       />,
     )
 
@@ -351,6 +355,62 @@ describe('CartView', () => {
       expect(html).not.toContain('perItem')
     })
 
+    it('does not treat a discount as the bulk discount because of its name', () => {
+      const html = renderLine(
+        [
+          makeDiscountAllocation({
+            title: 'Bulk buy promo',
+            discountedAmount: makeMoney('31.08'),
+          }),
+        ],
+        '590.48',
+      )
+
+      expect(html).toContain('Bulk buy promo')
+      expect(html).not.toContain('discount applied')
+    })
+
+    it('still shows a discount code when the Hulk tiers could not load', () => {
+      const html = renderToStaticMarkup(
+        <CartView
+          cart={makeCart({
+            cost: {
+              subtotalAmount: makeMoney('518.49'),
+              totalAmount: makeMoney('518.49'),
+            },
+            lines: [
+              makeCartLine({
+                quantity: 41,
+                cost: {
+                  amountPerQuantity: makeMoney('15.16'),
+                  compareAtAmountPerQuantity: null,
+                  subtotalAmount: makeMoney('621.56'),
+                  totalAmount: makeMoney('518.49'),
+                },
+                discountAllocations: [
+                  makeDiscountAllocation({
+                    title: 'perItem',
+                    discountedAmount: makeMoney('93.07'),
+                  }),
+                  makeDiscountAllocation({
+                    kind: 'code',
+                    title: 'WELCOME10',
+                    discountedAmount: makeMoney('10.00'),
+                  }),
+                ],
+              }),
+            ],
+          })}
+          volumeDiscountTiersByHandle={{ 'test-standard-tea': null }}
+        />,
+      )
+      const text = getTextContent(html)
+
+      expect(text).toContain('WELCOME10-$10.00')
+      expect(text).toContain('Discount-$93.07')
+      expect(html).not.toMatch(/peritem/i)
+    })
+
     it('keeps the name of a discount that does not match the tier amount', () => {
       const html = renderLine(
         [
@@ -365,6 +425,228 @@ describe('CartView', () => {
       expect(html).toContain('Spring sale')
       expect(html).not.toContain('bulk discount')
       expect(html).not.toContain('discount applied')
+    })
+  })
+
+  describe('order-level discounts combined with Hulk bulk discounts', () => {
+    const tiers = [
+      { minimumQuantity: 5, discountPercent: 5 },
+      { minimumQuantity: 10, discountPercent: 10 },
+      { minimumQuantity: 20, discountPercent: 12 },
+    ]
+
+    // Live Shopify numbers for Darjeeling 100g x10, Apple Pieces x5 and
+    // Organic Spicy Masala Chai x5 with the Hulk "perItem" offer applied.
+    const liveLines = [
+      {
+        id: 'gid://shopify/CartLine/darjeeling',
+        handle: 'moonlight-oolong-tea',
+        title: 'Superior First Flush Darjeeling Moonlight Oolong Tea',
+        quantity: 10,
+        unit: '52.32',
+        subtotal: '523.20',
+        total: '470.90',
+        bulk: '52.30',
+      },
+      {
+        id: 'gid://shopify/CartLine/apple',
+        handle: 'apple-pieces',
+        title: 'Apple Pieces',
+        quantity: 5,
+        unit: '87.47',
+        subtotal: '437.35',
+        total: '415.50',
+        bulk: '21.85',
+      },
+      {
+        id: 'gid://shopify/CartLine/masala',
+        handle: 'organic-masala-chai',
+        title: 'Organic Spicy Masala Chai',
+        quantity: 5,
+        unit: '52.06',
+        subtotal: '260.30',
+        total: '247.30',
+        bulk: '13.00',
+      },
+    ]
+
+    function renderCart({
+      orderDiscounts,
+      cartTotal,
+      tiersState = 'loaded',
+    }: {
+      orderDiscounts: ReturnType<typeof makeCartDiscountAllocation>[]
+      cartTotal: string
+      tiersState?: 'loaded' | 'unavailable'
+    }): string {
+      return renderToStaticMarkup(
+        <CartView
+          cart={makeCart({
+            cost: {
+              subtotalAmount: makeMoney('1133.70'),
+              totalAmount: makeMoney(cartTotal),
+            },
+            discountAllocations: orderDiscounts,
+            lines: liveLines.map((line) =>
+              makeCartLine({
+                id: line.id,
+                quantity: line.quantity,
+                cost: {
+                  amountPerQuantity: makeMoney(line.unit),
+                  compareAtAmountPerQuantity: null,
+                  subtotalAmount: makeMoney(line.subtotal),
+                  totalAmount: makeMoney(line.total),
+                },
+                discountAllocations: [
+                  makeDiscountAllocation({
+                    title: 'perItem',
+                    discountedAmount: makeMoney(line.bulk),
+                  }),
+                ],
+                merchandise: {
+                  ...makeCartLine().merchandise,
+                  product: {
+                    ...makeCartLine().merchandise.product,
+                    handle: line.handle,
+                    title: line.title,
+                  },
+                },
+              }),
+            ),
+          })}
+          volumeDiscountTiersByHandle={Object.fromEntries(
+            liveLines.map((line) => [
+              line.handle,
+              tiersState === 'loaded' ? tiers : null,
+            ]),
+          )}
+        />,
+      )
+    }
+
+    it("keeps today's bulk-only cart exactly as Shopify checkout shows it", () => {
+      const html = renderCart({ orderDiscounts: [], cartTotal: '1133.70' })
+      const text = getTextContent(html)
+
+      expect(html).toContain('aria-label="Was $523.20"')
+      expect(html).toContain('aria-label="Now $470.90"')
+      expect(html).toContain('aria-label="Was $437.35"')
+      expect(html).toContain('aria-label="Now $415.50"')
+      expect(html).toContain('aria-label="Was $260.30"')
+      expect(html).toContain('aria-label="Now $247.30"')
+      expect(html).toContain('aria-label="Was $1,220.85"')
+      expect(html).toContain('aria-label="Now $1,133.70"')
+      expect(text).toContain(
+        'Congratulations! You saved $87.15 by buying in bulk!',
+      )
+      expect(text.match(/10% discount applied/g)).toHaveLength(2)
+      expect(text.match(/5% discount applied/g)).toHaveLength(4)
+      expect(html).not.toMatch(/peritem/i)
+    })
+
+    it('spreads a whole-order discount across the lines with strikeout prices', () => {
+      const html = renderCart({
+        orderDiscounts: [
+          makeCartDiscountAllocation({
+            title: 'Black Friday 10%',
+            discountedAmount: makeMoney('113.37'),
+          }),
+        ],
+        cartTotal: '1020.33',
+      })
+      const text = getTextContent(html)
+
+      // Each line: original total struck out, price after both discounts.
+      expect(html).toContain('aria-label="Was $523.20"')
+      expect(html).toContain('aria-label="Now $423.81"')
+      expect(html).toContain('aria-label="Was $437.35"')
+      expect(html).toContain('aria-label="Now $373.95"')
+      expect(html).toContain('aria-label="Was $260.30"')
+      expect(html).toContain('aria-label="Now $222.57"')
+      // Unit prices follow the line totals.
+      expect(html).toContain('aria-label="Was $52.32"')
+      expect(html).toContain('aria-label="Now $42.38"')
+
+      // Each line lists its share of the order discount.
+      expect(text).toContain('Black Friday 10%-$47.09')
+      expect(text).toContain('Black Friday 10%-$41.55')
+      expect(text).toContain('Black Friday 10%-$24.73')
+      expect(text).toContain('10% bulk discount-$52.30')
+      expect(text).toContain('5% bulk discount-$21.85')
+
+      // Totals match Shopify: $87.15 bulk + $113.37 order discount.
+      expect(html).toContain('aria-label="Was $1,220.85"')
+      expect(html).toContain('aria-label="Now $1,020.33"')
+      expect(text).toContain(
+        'Congratulations! You saved $200.52 on this order!',
+      )
+      expect(html).not.toMatch(/peritem/i)
+    })
+
+    it('makes the line shares add up to the order discount to the cent', () => {
+      const html = renderCart({
+        orderDiscounts: [
+          makeCartDiscountAllocation({
+            title: '$10 off',
+            discountedAmount: makeMoney('10.00'),
+          }),
+        ],
+        cartTotal: '1123.70',
+      })
+      const text = getTextContent(html)
+
+      expect(text).toContain('$10 off-$4.15')
+      expect(text).toContain('$10 off-$3.67')
+      expect(text).toContain('$10 off-$2.18')
+      // 466.75 + 411.83 + 245.12 = 1,123.70, the Shopify grand total.
+      expect(html).toContain('aria-label="Now $466.75"')
+      expect(html).toContain('aria-label="Now $411.83"')
+      expect(html).toContain('aria-label="Now $245.12"')
+      expect(html).toContain('aria-label="Now $1,123.70"')
+    })
+
+    it('never prints an automatic discount name when the Hulk tiers could not load', () => {
+      const html = renderCart({
+        orderDiscounts: [
+          makeCartDiscountAllocation({
+            title: 'Black Friday 10%',
+            discountedAmount: makeMoney('113.37'),
+          }),
+        ],
+        cartTotal: '1020.33',
+        tiersState: 'unavailable',
+      })
+      const text = getTextContent(html)
+
+      expect(html).not.toMatch(/peritem/i)
+      expect(text).toContain('Discount-$52.30')
+      expect(text).not.toContain('bulk discount')
+      // Prices and totals still come straight from Shopify.
+      expect(html).toContain('aria-label="Now $423.81"')
+      expect(html).toContain('aria-label="Now $1,020.33"')
+    })
+
+    it('keeps product prices unchanged by a shipping discount', () => {
+      const html = renderCart({
+        orderDiscounts: [
+          makeCartDiscountAllocation({
+            title: 'Free shipping',
+            targetType: 'shipping-line',
+            discountedAmount: makeMoney('15.00'),
+          }),
+        ],
+        cartTotal: '1133.70',
+      })
+      const text = getTextContent(html)
+
+      expect(html).toContain('aria-label="Now $470.90"')
+      expect(html).toContain('aria-label="Now $415.50"')
+      expect(html).toContain('aria-label="Now $247.30"')
+      expect(html).toContain('aria-label="Now $1,133.70"')
+      expect(text).not.toContain('Free shipping')
+      expect(text).toContain(
+        'Congratulations! You saved $87.15 by buying in bulk!',
+      )
     })
   })
 

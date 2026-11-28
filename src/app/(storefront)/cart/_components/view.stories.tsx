@@ -205,6 +205,14 @@ export const Discounted: Story = {
         }),
       ],
     }),
+    // The cart page loads these from Hulk; the bulk discount is recognised
+    // by matching their amounts.
+    volumeDiscountTiersByHandle: {
+      '2003y-mini-ripe-pu-erh-tea-brick-250g-box': [
+        { minimumQuantity: 20, discountPercent: 12 },
+        { minimumQuantity: 40, discountPercent: 15 },
+      ],
+    },
   },
   play: async ({ canvasElement }) => {
     const canvas = within(canvasElement)
@@ -312,6 +320,12 @@ export const NativePriceBreakDiscounted: Story = {
         }),
       ],
     }),
+    volumeDiscountTiersByHandle: {
+      'copy-of-peninsula-raw-sticky-chai-loose-leaf': [
+        { minimumQuantity: 20, discountPercent: 12 },
+        { minimumQuantity: 40, discountPercent: 15 },
+      ],
+    },
   },
   play: async ({ canvasElement }) => {
     const canvas = within(canvasElement)

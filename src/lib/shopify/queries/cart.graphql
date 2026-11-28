@@ -20,6 +20,23 @@ fragment CartFields on Cart {
       currencyCode
     }
   }
+  discountAllocations {
+    __typename
+    targetType
+    discountedAmount {
+      amount
+      currencyCode
+    }
+    ... on CartAutomaticDiscountAllocation {
+      title
+    }
+    ... on CartCustomDiscountAllocation {
+      title
+    }
+    ... on CartCodeDiscountAllocation {
+      code
+    }
+  }
   lines(first: 100) {
     edges {
       node {

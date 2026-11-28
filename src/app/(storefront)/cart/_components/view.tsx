@@ -10,7 +10,12 @@ import {
   getVariantMinimumQuantity,
   getVariantQuantityIncrement,
 } from '@/lib/shopify/quantity-rules'
-import type { Cart, Money, VolumeDiscountTier } from '@/lib/shopify/types'
+import type {
+  Cart,
+  CartDiscountAllocation,
+  Money,
+  VolumeDiscountTier,
+} from '@/lib/shopify/types'
 import { getHulkDiscountedUnitPrice } from '@/lib/shopify/volume-discounts'
 
 import { CartCheckoutForm } from './checkout-form'
@@ -24,8 +29,12 @@ type CartViewProps = {
   accountContextState?: CartAccountContextState
   cart: Cart | null
   checkoutError?: 'note-update-failed' | null
+  /**
+   * Hulk tiers by product handle. `null` means the tiers could not be
+   * loaded for that product.
+   */
   volumeDiscountTiersByHandle?: Readonly<
-    Record<string, readonly VolumeDiscountTier[]>
+    Record<string, readonly VolumeDiscountTier[] | null>
   >
 }
 
@@ -45,6 +54,12 @@ type CartDisplayPricing = {
   subtotalPrice: Money
   subtotalCompareAtPrice?: Money
   savings: Money | null
+}
+
+/** One line's share of an order-level discount. */
+type LineOrderDiscountShare = {
+  title: string | null
+  discountedAmount: Money
 }
 
 function parseMoneyAmount(money: Money): number {
@@ -74,12 +89,6 @@ function getSavingsAmount(original: Money, discounted: Money): Money | null {
   return makeMoney(savings, original.currencyCode)
 }
 
-function getLineCompareTotal(line: CartLine): Money | undefined {
-  return getSavingsAmount(line.cost.subtotalAmount, line.cost.totalAmount)
-    ? line.cost.subtotalAmount
-    : undefined
-}
-
 function getBaseUnitPrice(line: CartLine): Money {
   return (
     line.cost.compareAtAmountPerQuantity ??
@@ -87,15 +96,127 @@ function getBaseUnitPrice(line: CartLine): Money {
   )
 }
 
-function getLineDisplayPricing(line: CartLine): LineDisplayPricing {
+function sumMoneyAmounts(
+  amounts: readonly { discountedAmount: Money }[],
+  currencyCode: string,
+): number {
+  return amounts.reduce(
+    (total, { discountedAmount }) =>
+      discountedAmount.currencyCode === currencyCode
+        ? total + parseMoneyAmount(discountedAmount)
+        : total,
+    0,
+  )
+}
+
+function toCents(amount: number): number {
+  return Math.round(amount * 100)
+}
+
+/**
+ * Order-level discounts on the products (for example an automatic "% off
+ * the order" discount). Line discounts such as the Hulk bulk discount are on
+ * each cart line instead, and shipping discounts never change product
+ * prices, so neither is in this list.
+ */
+function getOrderDiscounts(cart: Cart): CartDiscountAllocation[] {
+  const currencyCode = cart.cost.totalAmount.currencyCode
+
+  return cart.discountAllocations.filter(
+    (discount) =>
+      discount.targetType === 'line-item' &&
+      discount.discountedAmount.currencyCode === currencyCode &&
+      parseMoneyAmount(discount.discountedAmount) > SAVINGS_EPSILON,
+  )
+}
+
+/**
+ * Splits each order-level discount across the cart lines in proportion to
+ * each line's price after its own discounts, as Shopify checkout does. The
+ * shares are whole cents and add up exactly to the discount, with leftover
+ * cents going to the lines with the largest remainders.
+ */
+function getLineOrderDiscountShares(
+  cart: Cart,
+  orderDiscounts: readonly CartDiscountAllocation[],
+): Map<string, LineOrderDiscountShare[]> {
+  const currencyCode = cart.cost.totalAmount.currencyCode
+  const sharesByLineId = new Map<string, LineOrderDiscountShare[]>()
+  const lines = cart.lines.filter(
+    (line) => line.cost.totalAmount.currencyCode === currencyCode,
+  )
+  if (lines.length === 0) return sharesByLineId
+
+  const lineWeights = lines.map((line) =>
+    Math.max(0, toCents(parseMoneyAmount(line.cost.totalAmount))),
+  )
+  const totalWeight = lineWeights.reduce((total, weight) => total + weight, 0)
+
+  for (const discount of orderDiscounts) {
+    const discountCents = toCents(parseMoneyAmount(discount.discountedAmount))
+    if (discountCents <= 0) continue
+
+    const exactShares = lines.map((_, index) =>
+      totalWeight > 0
+        ? (discountCents * (lineWeights[index] ?? 0)) / totalWeight
+        : index === 0
+          ? discountCents
+          : 0,
+    )
+    const shareCents = exactShares.map((share) => Math.floor(share))
+    let leftoverCents =
+      discountCents - shareCents.reduce((total, share) => total + share, 0)
+
+    const indexesByRemainder = exactShares
+      .map((share, index) => ({ index, remainder: share - Math.floor(share) }))
+      .sort((a, b) => b.remainder - a.remainder || a.index - b.index)
+
+    for (const { index } of indexesByRemainder) {
+      if (leftoverCents <= 0) break
+      shareCents[index] = (shareCents[index] ?? 0) + 1
+      leftoverCents -= 1
+    }
+
+    lines.forEach((line, index) => {
+      const cents = shareCents[index] ?? 0
+      if (cents <= 0) return
+
+      const shares = sharesByLineId.get(line.id) ?? []
+      shares.push({
+        title: discount.title,
+        discountedAmount: makeMoney(cents / 100, currencyCode),
+      })
+      sharesByLineId.set(line.id, shares)
+    })
+  }
+
+  return sharesByLineId
+}
+
+function getLineDisplayPricing(
+  line: CartLine,
+  orderDiscountShares: readonly LineOrderDiscountShare[],
+): LineDisplayPricing {
   const compareAtPrice =
     line.cost.compareAtAmountPerQuantity ?? getBaseUnitPrice(line)
-  const lineCompareTotal = getLineCompareTotal(line)
-  const totalPrice = line.cost.totalAmount
-  const discountedUnitPrice = lineCompareTotal
-    ? divideMoney(line.cost.totalAmount, line.quantity)
+  const orderDiscountAmount = sumMoneyAmounts(
+    orderDiscountShares,
+    line.cost.totalAmount.currencyCode,
+  )
+  const totalPrice =
+    orderDiscountAmount > SAVINGS_EPSILON
+      ? makeMoney(
+          parseMoneyAmount(line.cost.totalAmount) - orderDiscountAmount,
+          line.cost.totalAmount.currencyCode,
+        )
+      : line.cost.totalAmount
+  const lineCompareTotal = getSavingsAmount(
+    line.cost.subtotalAmount,
+    totalPrice,
+  )
+  const unitPrice = lineCompareTotal
+    ? divideMoney(totalPrice, line.quantity)
     : line.cost.amountPerQuantity
-  const unitPrice = discountedUnitPrice
   const totalCompareAtPrice = lineCompareTotal
     ? line.cost.subtotalAmount
     : undefined
@@ -156,7 +277,10 @@ function getNextBulkDiscountPrompt(
   }
 }
 
-function getCartDisplayPricing(cart: Cart): CartDisplayPricing {
+function getCartDisplayPricing(
+  cart: Cart,
+  orderDiscounts: readonly CartDiscountAllocation[],
+): CartDisplayPricing {
   const subtotalPrice = cart.cost.totalAmount
   const currencyCode = subtotalPrice.currencyCode
   let lineSavingsAmount = 0
@@ -172,9 +296,13 @@ function getCartDisplayPricing(cart: Cart): CartDisplayPricing {
     }
   }
 
+  // Line savings are already in the cart subtotal; order-level discounts
+  // come off after it, so both count towards what the customer saved.
+  const savingsAmount =
+    lineSavingsAmount + sumMoneyAmounts(orderDiscounts, currencyCode)
   const savings =
-    lineSavingsAmount > SAVINGS_EPSILON
-      ? makeMoney(lineSavingsAmount, currencyCode)
+    savingsAmount > SAVINGS_EPSILON
+      ? makeMoney(savingsAmount, currencyCode)
       : getSavingsAmount(cart.cost.subtotalAmount, subtotalPrice)
   const subtotalCompareAtPrice = savings
     ? makeMoney(
@@ -243,18 +371,17 @@ function matchesVolumeDiscountTier(
   )
 }
 
+/**
+ * The bulk discount is recognised only by its amount: it must equal the
+ * discount the active Hulk tier gives this line. Discount names are
+ * merchant-editable, so they are never used to recognise it.
+ */
 function isBulkDiscountAllocation(
   discount: CartLineDiscountAllocation,
   line: CartLine,
   tier: VolumeDiscountTier | null,
 ): boolean {
-  const title = discount.title?.toLowerCase() ?? ''
-
-  return (
-    title.includes('bulk') ||
-    title.includes('quantity') ||
-    matchesVolumeDiscountTier(discount.discountedAmount, line, tier)
-  )
+  return matchesVolumeDiscountTier(discount.discountedAmount, line, tier)
 }
 
 function getAppliedBulkDiscountPercent(
@@ -297,12 +424,18 @@ function getDiscountAllocationLabel(
   discount: CartLineDiscountAllocation,
   line: CartLine,
   tier: VolumeDiscountTier | null,
+  volumeDiscountTiersUnavailable: boolean,
 ): string {
-  if (
-    tier &&
-    matchesVolumeDiscountTier(discount.discountedAmount, line, tier)
-  ) {
+  if (tier && isBulkDiscountAllocation(discount, line, tier)) {
     return `${formatPercent(tier.discountPercent)}% bulk discount`
+  }
+
+  // Without the Hulk tiers the bulk discount cannot be told apart from other
+  // automatic discounts, so no automatic discount name is shown: the bulk
+  // offer's internal name is not meant for customers. A code is what the
+  // customer typed, so it is always shown.
+  if (volumeDiscountTiersUnavailable && discount.kind !== 'code') {
+    return 'Discount'
   }
 
   return discount.title ?? 'Discount'
@@ -355,7 +488,24 @@ export function CartView({
 
   const itemCountLabel =
     cart.totalQuantity === 1 ? '1 item' : `${cart.totalQuantity} items`
-  const cartDisplayPricing = getCartDisplayPricing(cart)
+  const orderDiscounts = getOrderDiscounts(cart)
+  const orderDiscountSharesByLineId = getLineOrderDiscountShares(
+    cart,
+    orderDiscounts,
+  )
+  const cartDisplayPricing = getCartDisplayPricing(cart, orderDiscounts)
+  const savingsAreAllBulk =
+    orderDiscounts.length === 0 &&
+    cart.lines.every((line) => {
+      const tier = getActiveVolumeDiscountTier(
+        line,
+        volumeDiscountTiersByHandle[line.merchandise.product.handle] ?? [],
+      )
+
+      return line.discountAllocations.every((discount) =>
+        isBulkDiscountAllocation(discount, line, tier),
+      )
+    })
 
   return (
     <>
@@ -384,23 +534,31 @@ export function CartView({
                   ? null
                   : line.merchandise.title
               const hasDiscounts = line.discountAllocations.length > 0
-              const lineDisplayPricing = getLineDisplayPricing(line)
+              const orderDiscountShares =
+                orderDiscountSharesByLineId.get(line.id) ?? []
+              const lineDisplayPricing = getLineDisplayPricing(
+                line,
+                orderDiscountShares,
+              )
               const volumeDiscountTiers =
                 volumeDiscountTiersByHandle[product.handle] ?? []
+              const volumeDiscountTiersUnavailable =
+                volumeDiscountTiersByHandle[product.handle] === null
               const activeVolumeDiscountTier = getActiveVolumeDiscountTier(
                 line,
                 volumeDiscountTiers,
               )
               const showDiscountAllocations =
-                hasDiscounts &&
-                (!lineDisplayPricing.totalCompareAtPrice ||
-                  !line.discountAllocations.every((discount) =>
-                    isBulkDiscountAllocation(
-                      discount,
-                      line,
-                      activeVolumeDiscountTier,
-                    ),
-                  ))
+                orderDiscountShares.length > 0 ||
+                (hasDiscounts &&
+                  (!lineDisplayPricing.totalCompareAtPrice ||
+                    !line.discountAllocations.every((discount) =>
+                      isBulkDiscountAllocation(
+                        discount,
+                        line,
+                        activeVolumeDiscountTier,
+                      ),
+                    )))
               const nextBulkDiscountPrompt = getNextBulkDiscountPrompt(
                 line,
                 volumeDiscountTiers,
@@ -481,7 +639,29 @@ export function CartView({
                                 discount,
                                 line,
                                 activeVolumeDiscountTier,
+                                volumeDiscountTiersUnavailable,
                               )}
+                            </span>
+                            <span className="inline-flex gap-0.5">
+                              <span aria-hidden="true">-</span>
+                              <Price
+                                price={discount.discountedAmount}
+                                size="sm"
+                              />
+                            </span>
+                          </p>
+                        ))}
+                        {orderDiscountShares.map((discount, index) => (
+                          <p
+                            key={`${discount.title ?? 'order-discount'}-${index}-order`}
+                            className="type-mono-meta text-brand flex min-w-0 items-center gap-1"
+                          >
+                            <Check
+                              className="size-3 shrink-0"
+                              aria-hidden="true"
+                            />
+                            <span className="min-w-0 wrap-break-word">
+                              {discount.title ?? 'Discount'}
                             </span>
                             <span className="inline-flex gap-0.5">
                               <span aria-hidden="true">-</span>
@@ -602,7 +782,7 @@ export function CartView({
                 size="md"
                 className="text-paper"
               />{' '}
-              by buying in bulk!
+              {savingsAreAllBulk ? 'by buying in bulk!' : 'on this order!'}
             </p>
           ) : null}
 
