@@ -642,7 +642,7 @@ export function CartView({
                                 volumeDiscountTiersUnavailable,
                               )}
                             </span>
-                            <span className="inline-flex gap-0.5">
+                            <span className="inline-flex shrink-0 gap-0.5 whitespace-nowrap">
                               <span aria-hidden="true">-</span>
                               <Price
                                 price={discount.discountedAmount}
@@ -663,7 +663,7 @@ export function CartView({
                             <span className="min-w-0 wrap-break-word">
                               {discount.title ?? 'Discount'}
                             </span>
-                            <span className="inline-flex gap-0.5">
+                            <span className="inline-flex shrink-0 gap-0.5 whitespace-nowrap">
                               <span aria-hidden="true">-</span>
                               <Price
                                 price={discount.discountedAmount}
@@ -690,7 +690,7 @@ export function CartView({
                           line.merchandise,
                         )}
                       />
-                      <div className="flex shrink-0 flex-col items-end gap-2">
+                      <div className="ml-auto flex shrink-0 flex-col items-end gap-2">
                         <Price
                           price={lineDisplayPricing.totalPrice}
                           compareAtPrice={
@@ -823,11 +823,14 @@ export function CartView({
               </div>
             ) : null}
             <div className="flex justify-between gap-4">
-              <span className="font-display text-ink text-xl">Grand total</span>
+              <span className="font-display text-ink shrink-0 text-xl">
+                Grand total
+              </span>
               <Price
                 price={cartDisplayPricing.subtotalPrice}
                 compareAtPrice={cartDisplayPricing.subtotalCompareAtPrice}
                 size="lg"
+                className="flex-wrap justify-end whitespace-nowrap"
               />
             </div>
           </div>
