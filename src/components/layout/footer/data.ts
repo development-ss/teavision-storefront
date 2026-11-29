@@ -78,8 +78,8 @@ export const PAYMENT_METHODS = [
 ] satisfies PaymentMethod[]
 
 export const QUALITY_IMAGE = {
-  alt: '',
-  src: '/images/navigation/teavision-catalogues.png',
-  width: 600,
-  height: 232,
+  alt: 'HACCP Australia certification mark',
+  src: '/images/certifications/haccp-australia-reversed.png',
+  width: 664,
+  height: 665,
 } satisfies FooterImage

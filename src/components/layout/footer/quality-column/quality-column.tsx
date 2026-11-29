@@ -34,11 +34,11 @@ export function QualityColumn() {
       </div>
       <Image
         src={QUALITY_IMAGE.src}
-        sizes="181px"
+        sizes="(min-width: 768px) 160px, 120px"
         width={QUALITY_IMAGE.width}
         height={QUALITY_IMAGE.height}
         alt={QUALITY_IMAGE.alt}
-        className="mt-5 h-17.5 w-45.25 max-w-full object-contain opacity-80"
+        className="mt-5 size-30 object-contain opacity-80 md:size-40"
       />
     </div>
   )

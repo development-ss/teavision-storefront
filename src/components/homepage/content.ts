@@ -354,13 +354,6 @@ export const ORGANIC_HERBS_FIXTURE = {
   },
 } satisfies HomepageContent['organicHerbs']
 
-export const CATALOGUE_IMAGE = {
-  src: '/images/navigation/teavision-catalogues.png',
-  alt: 'Teavision catalogues',
-  width: 600,
-  height: 400,
-} satisfies ImageAsset
-
 export const SUPPLY_CHAIN_FIXTURE = {
   intro: {
     eyebrow: 'For business',
